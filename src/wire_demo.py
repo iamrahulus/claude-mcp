@@ -14,10 +14,19 @@ class MCPClient:
         self.reader = reader
         self.writer = writer
 
-    def initialize(self, env: Optional[Dict[str, str]] = None) -> None:
+    async def initialize(self, env: Optional[Dict[str, str]] = None) -> None:
         """Send an initialize request to the server."""
-        params = {"env": env or {}}
-        response = asyncio.run(self.send_request("initialize", params))
+        params = {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {
+                "name": "wire-demo",
+                "version": "0.1.0",
+            },
+        }
+
+        response = await self.send_request("initialize", params)
+        print(f"Received response: {response}")
         if "error" in response:
             raise RuntimeError(f"Failed to initialize: {response['error']}")
 
@@ -31,6 +40,7 @@ class MCPClient:
             "params": params,
             "id": request_id,
         }
+        print(f"Sending request: {request}")
         self.writer.write((json.dumps(request) + "\n").encode())
         await self.writer.drain()
 
@@ -43,20 +53,36 @@ class MCPClient:
                 return response
 
 if __name__ == "__main__":
+    async def main():
         """Run server.py
             Launch server.py with WEATHER_MODE=mock, connect to it over stdio, list tools, and call one.
         """
         env = os.environ.copy()
         env["WEATHER_MODE"] = "mock"
-        popen = subprocess.Popen([sys.executable, "src/server.py"], env=env)
+        popen = subprocess.Popen([sys.executable, "src/server.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         print(f"Started server.py with PID {popen.pid}")
-        popen.wait()  # Wait for the server to start
-        print(f"Server exited with code {popen.returncode}")
+
+        # popen.wait()  # Wait for the server to start
+        # print(f"Server exited with code {popen.returncode}")
         reader = asyncio.StreamReader()
-        protocol = asyncio.StreamReaderProtocol(reader)
+        reader_protocol = asyncio.StreamReaderProtocol(reader)
         loop = asyncio.get_event_loop()
-        transport, _ = loop.run_until_complete(loop.connect_read_pipe(lambda: protocol, popen.stdout))
-        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+        # await loop.run_until_complete(loop.connect_read_pipe(lambda: reader_protocol, popen.stdout))
+        # write_transport, writer_protocol = loop.run_until_complete(loop.connect_write_pipe(asyncio.streams.FlowControlMixin, popen.stdin))
+        
+        await loop.connect_read_pipe(lambda: reader_protocol, popen.stdout)
+        write_transport, writer_protocol = await loop.connect_write_pipe(
+            asyncio.streams.FlowControlMixin, popen.stdin
+        )
+
+        
+        writer = asyncio.StreamWriter(write_transport, writer_protocol, reader, loop)
         # reader, writer =  asyncio.open_connection("localhost", 8080)
         client = MCPClient(reader, writer)
-        client.initialize()
+        response = await client.initialize()
+        print("Initialized:", response)
+
+        # Cleanly close stdin when finished so the server knows to exit gracefully
+        writer.close()
+        popen.wait()  # Wait for the server to exit
+    asyncio.run(main())
